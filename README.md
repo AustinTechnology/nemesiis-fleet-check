@@ -10,11 +10,6 @@ pre-authentication remote code execution in ASP.NET on IIS):
 It is built to be pushed from an RMM (we use NinjaOne) across many servers, and to give a
 verdict you can sort a fleet by.
 
-> **Status:** written on 10 December 2026 during live incident response. The log classifier is
-> tested against real exploit requests and the OffSeq test fixtures, and the whole script has
-> run end to end against a mocked Windows tree under PowerShell 7. Run it on one server you
-> know well before pushing it to a fleet, and read the [limits](#limits).
-
 ## What it does
 
 The script is read-only. It needs no modules, makes no network connections and changes nothing
