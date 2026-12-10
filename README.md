@@ -86,7 +86,7 @@ the full report as JSON after a `--- JSON ---` marker. Times are UTC.
 | Verdict | Meaning |
 | --- | --- |
 | `INDICATORS_FOUND` | Evidence that attacker code ran, or attacker tooling is present. Treat the server as compromised. |
-| `ATTEMPTS_REACHED_ASPNET` | Exploit requests were answered with HTTP 500, so they reached the compiler. Look closer. |
+| `ATTEMPTS_REACHED_ASPNET` | Exploit requests were answered with HTTP 500 by a site that runs classic ASP.NET, so they may have reached the compiler. Look closer. A 500.19 (IIS configuration error) or a 500 from a site without ASP.NET in its pipeline does not count: those are reported as `Answered500BeforeAspNet` and give `ATTEMPTS_ONLY`. |
 | `ATTEMPTS_ONLY` | Exploit requests were seen and rejected. |
 | `REVIEW` | No exploit evidence, but something needs a human look, such as a new web script. |
 | `NO_EVIDENCE_FOUND` | Nothing found in what the script could see. |

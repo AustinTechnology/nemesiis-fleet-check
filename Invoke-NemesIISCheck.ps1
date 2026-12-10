@@ -149,7 +149,7 @@ function Search-ExploitLog($files, [int]$budgetMinutes) {
                 if ($hits.Count -lt 5000) {
                     $hits.Add([pscustomobject]@{
                         Utc = "$($rec['date']) $($rec['time'])"; ClientIp = $rec['c-ip']; Method = $rec['cs-method']
-                        Status = $rec['sc-status']; TimeTakenMs = $rec['time-taken']
+                        Status = $rec['sc-status']; SubStatus = $rec['sc-substatus']; TimeTakenMs = $rec['time-taken']
                         Source = if ($isErr) { 'HTTPERR' } else { 'W3C' }; File = $f.Name
                         Uri = Limit-Text ([Text.Encoding]::UTF8.GetString($latin1.GetBytes($uri))) 400 })
                 }
@@ -212,11 +212,15 @@ $report = [ordered]@{
 
 if ($w3svc) {
     # ------------------------------------------------------------ IIS config: log folders and web roots
-    $logDirs = @("$env:SystemDrive\inetpub\logs\LogFiles"); $roots = @("$env:SystemDrive\inetpub\wwwroot")
+    $logDirs = @("$env:SystemDrive\inetpub\logs\LogFiles"); $roots = @("$env:SystemDrive\inetpub\wwwroot"); $aspnetPipeline = $null
     try {
         $ah = [xml](Get-Content -LiteralPath "$env:WINDIR\System32\inetsrv\config\applicationHost.config" -Raw -ErrorAction Stop)
         foreach ($n in $ah.SelectNodes('//logFile[@directory] | //centralW3CLogFile[@directory]')) { $logDirs += Expand-ConfigPath $n.GetAttribute('directory') }
         foreach ($n in $ah.SelectNodes('//sites/site/application/virtualDirectory[@physicalPath]')) { $roots += Expand-ConfigPath $n.GetAttribute('physicalPath') }
+        # Classic ASP.NET is in the IIS pipeline only via the ManagedEngine global module (integrated mode) or an
+        # aspnet_isapi.dll handler (classic mode). Without either, an exploit request cannot reach the compiler.
+        $aspnetPipeline = [bool]($ah.SelectNodes('//globalModules/add[starts-with(@name,"ManagedEngine")]').Count -or
+            ($ah.SelectNodes('//handlers/add[@scriptProcessor]') | Where-Object { $_.GetAttribute('scriptProcessor') -match 'aspnet_isapi\.dll' }))
     } catch { $gaps.Add("applicationHost.config unreadable ($($_.Exception.Message)): only default log and web-root paths checked") }
     $errDir = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' -ErrorAction SilentlyContinue).ErrorLoggingDir
     $errDir = if ($errDir) { Join-Path (Expand-ConfigPath $errDir) 'HTTPERR' } else { "$env:WINDIR\System32\LogFiles\HTTPERR" }
@@ -234,16 +238,21 @@ if ($w3svc) {
     if ($scan.FilesSkipped) { $gaps.Add("Log scan hit the $MaxLogMinutes minute budget: $($scan.FilesSkipped) older log file(s) not read (rerun with a larger -MaxLogMinutes)") }
     if ($scan.FilesUnreadable) { $gaps.Add("$($scan.FilesUnreadable) log file(s) could not be read") }
     $hits = @($scan.Hits)
-    # Requests rejected with 400/404 did not compile. 200 = the injected page ran; 500 = it reached the compiler.
-    $ran     = @($hits | Where-Object { $_.Source -eq 'W3C' -and $_.Status -eq '200' })
-    $reached = @($hits | Where-Object { $_.Source -eq 'W3C' -and $_.Status -eq '500' })
+    # Requests rejected with 400/404 did not compile. 200 = the injected page ran; 500 = it may have reached the compiler.
+    # Not a compiler 500: 500.19 (IIS config could not be loaded, before any handler runs), or any 500 when classic
+    # ASP.NET is not in the IIS pipeline at all (for example a PHP-only site).
+    $ran      = @($hits | Where-Object { $_.Source -eq 'W3C' -and $_.Status -eq '200' })
+    $err500   = @($hits | Where-Object { $_.Source -eq 'W3C' -and $_.Status -eq '500' })
+    $reached  = @($err500 | Where-Object { $_.SubStatus -ne '19' -and $aspnetPipeline -ne $false })
+    $preHandler = $err500.Count - $reached.Count
+    if ($aspnetPipeline -eq $false) { $report.AspNetInPipeline = $false } elseif ($aspnetPipeline) { $report.AspNetInPipeline = $true } else { $report.AspNetInPipeline = 'UNKNOWN' }
     if ($ran) { $strong.Add("$($ran.Count) exploit request(s) answered HTTP 200, first $($ran[0].Utc) UTC from $($ran[0].ClientIp)") }
     $ordered = @($hits | Sort-Object Utc)
     $report.Requests = [ordered]@{
         LogFolders = @($logDirs) + $errDir
         FilesScanned = $scan.FilesScanned; LinesScanned = $scan.Lines
         ExploitRequests = $scan.High; WeakSignals = $scan.Low
-        Answered200 = $ran.Count; Answered500 = $reached.Count
+        Answered200 = $ran.Count; Answered500 = $reached.Count; Answered500BeforeAspNet = $preHandler
         FirstUtc = if ($ordered) { $ordered[0].Utc } else { $null }
         LastUtc = if ($ordered) { $ordered[-1].Utc } else { $null }
         ByStatus = @($hits | Group-Object Source, Status | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)=$($_.Count)" })
