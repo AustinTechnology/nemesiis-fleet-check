@@ -15,7 +15,8 @@
   COMPROMISE IIS W3C + HTTP.sys HTTPERR logs, Temporary ASP.NET Files compile artefacts, known dropped files,
              new web scripts, w3wp.exe child processes (Security 4688 / Sysmon 1), live processes and
              connections to published C2 addresses. Indicators: Huntress, Field Effect, Searchlight Cyber
-             (as published to 11 Dec 2026), the Huntress threat-intel CSV and Cisco Talos, plus indicators from Austin Technology incident response.
+             (as published to 11 Dec 2026), the Huntress threat-intel CSV and Cisco Talos, plus indicators and lessons from Austin Technology incident response
+             (payload classes, failed-stager persistence names, evidence that patching removes).
 
   PatchVerdict       PATCHED | PATCHED_REBOOT_PENDING | VULNERABLE | NO_FIX_LISTED | UNKNOWN | NOT_APPLICABLE_NO_IIS
   OsCveVerdict       PATCHED | PATCHED_HOTPATCH | PATCHED_REBOOT_PENDING | VULNERABLE | REVIEW | UNKNOWN
@@ -201,21 +202,23 @@ function Get-OsCveVerdict($statuses) {
 }
 
 $rxOpt  = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+# C1 characters are written as \x85 etc, never as \u0085: a copy tool that decoded those escapes once turned the
+# character classes into negated ones and every request scored HIGH. The self-test below catches that.
 # Logs are read byte-for-byte (Latin-1) so both UTF-8 and ANSI logs can be judged; see Get-RequestSeverity.
 $latin1  = [Text.Encoding]::GetEncoding(28591)
 # Cheap first pass over every log line. Real IIS logs often show U+2028 as '?' and typographic quotes as '"',
 # so the VB keywords and the WinSxS carrier path matter more than the Unicode characters.
-$rxPre   = New-Object regex ('winsxs|nemesiis|shared.{1,9}sub|#.{0,3}if.{1,3}\w+=|%e2%80%(a8|a9|9c|9d)|%ef%bc%82|%(93|94|85|c2%85)|%u(2028|2029|201c|201d|ff02|0022|0085)|\u00e2\u0080|\u00ef\u00bc|\u00c3\u00a2|[\u0085\u0093\u0094\u2028\u2029\u201c\u201d\uff02]|[/\\]\.{3,}[/\\]|%2e%2e%2e|%25(e2|u2|2e|22|9|ef)|(%22|")[\s+%20]*,[\s+%20]*\d', $rxOpt)
+$rxPre   = New-Object regex ('winsxs|nemesiis|shared.{1,9}sub|#.{0,3}if.{1,3}\w+=|%e2%80%(a8|a9|9c|9d)|%ef%bc%82|%(93|94|85|c2%85)|%u(2028|2029|201c|201d|ff02|0022|0085)|\u00e2\x80|\u00ef\u00bc|\u00c3\u00a2|[\x85\x93\x94\u2028\u2029\u201c\u201d\uff02]|[/\\]\.{3,}[/\\]|%2e%2e%2e|%25(e2|u2|2e|22|9|ef)|(%22|")[\s+%20]*,[\s+%20]*\d', $rxOpt)
 $rxPct   = New-Object regex ('%([0-9a-f]{2})', $rxOpt)
 $rxPctU  = New-Object regex ('%u([0-9a-f]{4})', $rxOpt)
-$rxSep   = New-Object regex ('[\u2028\u2029\u0085]|\u00e2\u20ac[\u00a8\u00a9]|\u00c2\u2026', $rxOpt)
-$rxQuote = New-Object regex ('[\u201c\u201d\uff02\u0093\u0094]|\u00e2\u20ac[\u0153\u009d]', $rxOpt)
+$rxSep   = New-Object regex ('[\u2028\u2029\x85]|\u00e2\u20ac[\u00a8\u00a9]|\u00c2\u2026', $rxOpt)
+$rxQuote = New-Object regex ('[\u201c\u201d\uff02\x93\x94]|\u00e2\u20ac[\u0153\x9d]', $rxOpt)
 $rxVbNew = New-Object regex ('shared\s+sub\s+new', $rxOpt)
 $rxVbDir = New-Object regex ('#\s*(if\s+\w+\s*=|const\s+\w+\s*=|end\s*if|end\s+externalsource|externalsource)', $rxOpt)
 $rxDots  = New-Object regex ('[/\\]\.{3,}\s*[/\\]', $rxOpt)
 $rxMark  = New-Object regex ('nemesiis-(rce|cmd)|__nemesiis|x-nemesiis|"nemesiis-r"', $rxOpt)
 # Microsoft's Azure WAF rule in one line: quote , digits ) line-break  -- the #ExternalSource breakout itself.
-$rxBreak = New-Object regex ('(?:["\u201c\u201d\uff02\u0093\u0094]|\u00e2\u20ac[\u0153\u009d])\s*[,\uff0c]\s*[\d\uff10-\uff19]+[a-z%&]{0,2}\s*[)\uff09]\s*(?:[\x00\r\n\u0085\u2028\u2029]|\u00c2\u2026|\u00e2\u20ac[\u00a8\u00a9])', $rxOpt)
+$rxBreak = New-Object regex ('(?:["\u201c\u201d\uff02\x93\x94]|\u00e2\u20ac[\u0153\x9d])\s*[,\uff0c]\s*[\d\uff10-\uff19]+[a-z%&]{0,2}\s*[)\uff09]\s*(?:[\x00\r\n\x85\u2028\u2029]|\u00c2\u2026|\u00e2\u20ac[\u00a8\u00a9])', $rxOpt)
 
 function Test-ExploitText([string]$d) {
     $winsxs = $d.IndexOf('winsxs', [StringComparison]::OrdinalIgnoreCase) -ge 0
@@ -244,6 +247,20 @@ function Get-RequestSeverity([string]$uri) {
     $best
 }
 
+function Get-PayloadClass([string]$t) {
+    # What an injected page does, worst first. Works on a log URI or a .compiled file; the classes are the ones
+    # met in incident response and vendor reporting: command execution, in-memory loaders, web shell drops,
+    # machine-key theft, file reads and liveness markers.
+    if ($t -match 'WScript\.Shell|Process\.Start|Diagnostics\.Process|CreateObject|\.Exec\(|\.Run\(') { return 'COMMAND' }
+    if ($t -match 'Assembly\.Load|FromBase64String') { return 'LOADER' }
+    if ($t -match 'WriteAllText|WriteAllBytes|File\.Create|StreamWriter|\.SaveAs\(') { return 'FILE_WRITE' }
+    if ($t -match 's_autogenKeys|MachineKeySection|GetApplicationConfig|MachineKey\.Encode|ValidationKey|DecryptionKey') { return 'KEY_THEFT' }
+    if ($t -match 'ReadAllText|ReadAllBytes|GetFiles|GetDirectories|AppDomainAppPath|ConnectionStrings|AppSettings') { return 'FILE_READ' }
+    if ($t -match 'X-VulTriggered|X-Marker|X-NemesIIS|NEMESIIS|hackedhacked|MachineName|\.Headers\(') { return 'MARKER' }
+    'OTHER'
+}
+function Join-ClassCount($items) { @($items | Group-Object Class | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', ' }
+
 function Search-ExploitLog($files, [int]$budgetMinutes) {
     # Streams each log (shared read: IIS keeps today's file open) and returns counts plus the HIGH records.
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -270,11 +287,12 @@ function Search-ExploitLog($files, [int]$budgetMinutes) {
                 if ($sev -eq 'LOW') { $res.Low++ }
                 if ($sev -ne 'HIGH') { continue }
                 $res.High++
-                if ($hits.Count -lt 5000) {
+                # Keep every answered request (they decide the verdict); cap only the rejected ones.
+                if ($hits.Count -lt 5000 -or ($rec['sc-status'] -in '200', '500' -and $hits.Count -lt 50000)) {
                     $hits.Add([pscustomobject]@{
                         Utc = "$($rec['date']) $($rec['time'])"; ClientIp = $rec['c-ip']; Method = $rec['cs-method']
                         Status = $rec['sc-status']; SubStatus = $rec['sc-substatus']; TimeTakenMs = $rec['time-taken']
-                        Source = if ($isErr) { 'HTTPERR' } else { 'W3C' }; File = $f.Name
+                        Source = if ($isErr) { 'HTTPERR' } else { 'W3C' }; File = $f.Name; Class = Get-PayloadClass $uri
                         Uri = Limit-Text ([Text.Encoding]::UTF8.GetString($latin1.GetBytes($uri))) 400 })
                 }
             }
@@ -385,8 +403,15 @@ if ($w3svc) {
     # ------------------------------------------------------------ 1. request logs
     $w3cFiles = @(if ($logDirs) { Get-ChildItem -LiteralPath $logDirs -Recurse -File -Filter *.log -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $sinceUtc } })
     $errFiles = @(if (Test-Path -LiteralPath $errDir) { Get-ChildItem -LiteralPath $errDir -File -Filter *.log -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $sinceUtc } })
+    $classifierOk = -not (Get-RequestSeverity '/RDWeb/Pages/en-US/login.aspx?-') -and -not (Get-RequestSeverity '/test?-') -and
+        (Get-RequestSeverity '/:%E2%80%9D,1)%E2%80%A8Shared+Sub+New%E2%80%A8/.../Windows/WinSxS/x86_netfx4-aspnet_webadmin_b03f5f7f11d50a3a_4.0.15806.0_none_ef6ed2fb18694515/default.aspx?x') -eq 'HIGH'
+    if (-not $classifierOk) {
+        $gaps.Add('Request classifier self-test failed: the script text was altered in transit (check how it was copied). Request logs were NOT scanned')
+        $w3cFiles = @(); $errFiles = @()
+    } else {
     if (-not $w3cFiles) { $gaps.Add('No IIS W3C logs since the start date (logging not installed, disabled, or stored elsewhere): request history is blind') }
     if (-not $errFiles) { $gaps.Add("No HTTPERR logs since the start date in $errDir") }
+    }
     $scan = Search-ExploitLog @(@($errFiles) + @($w3cFiles) | Sort-Object LastWriteTimeUtc -Descending) $MaxLogMinutes
     if ($scan.FilesSkipped) { $gaps.Add("Log scan hit the $MaxLogMinutes minute budget: $($scan.FilesSkipped) older log file(s) not read (rerun with a larger -MaxLogMinutes)") }
     if ($scan.FilesUnreadable) { $gaps.Add("$($scan.FilesUnreadable) log file(s) could not be read") }
@@ -399,13 +424,19 @@ if ($w3svc) {
     $reached  = @($err500 | Where-Object { $_.SubStatus -ne '19' -and $aspnetPipeline -ne $false })
     $preHandler = $err500.Count - $reached.Count
     if ($aspnetPipeline -eq $false) { $report.AspNetInPipeline = $false } elseif ($aspnetPipeline) { $report.AspNetInPipeline = $true } else { $report.AspNetInPipeline = 'UNKNOWN' }
-    if ($ran) { $strong.Add("$($ran.Count) exploit request(s) answered HTTP 200, first $($ran[0].Utc) UTC from $($ran[0].ClientIp)") }
     $ordered = @($hits | Sort-Object Utc)
+    $ran      = @($ran | Sort-Object Utc)
+    if ($ran) { $strong.Add("$($ran.Count) exploit request(s) answered HTTP 200 ($(Join-ClassCount $ran)), first $($ran[0].Utc) UTC from $($ran[0].ClientIp)") }
+    # Application log fallback: ASP.NET warning 1309 records the request path even when IIS logging is absent.
+    $ev1309 = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1309; StartTime = $sinceUtc.ToLocalTime() } -MaxEvents 5000 -ErrorAction SilentlyContinue |
+        Where-Object { $classifierOk -and $_.ProviderName -like 'ASP.NET*' -and (Get-RequestSeverity "$($_.Message)") -eq 'HIGH' } | Sort-Object TimeCreated)
+    if ($ev1309) { $review.Add("$($ev1309.Count) ASP.NET event(s) 1309 carry an exploit-shaped request path, first $($ev1309[0].TimeCreated.ToUniversalTime().ToString('s')) UTC: those requests reached ASP.NET") }
     $report.Requests = [ordered]@{
         LogFolders = @($logDirs) + $errDir
         FilesScanned = $scan.FilesScanned; LinesScanned = $scan.Lines
         ExploitRequests = $scan.High; WeakSignals = $scan.Low
         Answered200 = $ran.Count; Answered500 = $reached.Count; Answered500BeforeAspNet = $preHandler
+        Answered200ByClass = Join-ClassCount $ran; AspNetEvents1309 = $ev1309.Count
         FirstUtc = if ($ordered) { $ordered[0].Utc } else { $null }
         LastUtc = if ($ordered) { $ordered[-1].Utc } else { $null }
         ByStatus = @($hits | Group-Object Source, Status | Sort-Object Count -Descending | ForEach-Object { "$($_.Name)=$($_.Count)" })
@@ -423,12 +454,17 @@ if ($w3svc) {
             if ($rxPayload.IsMatch($text)) {
                 $vp = [regex]::Match($text, 'virtualPath="([^>]{0,600})').Groups[1].Value
                 [pscustomobject]@{ WrittenUtc = $_.LastWriteTimeUtc.ToString('s'); File = $_.FullName; Payload = Limit-Text $vp 600
-                    MachineKeyTheft = [bool]($text -match 'MachineKey|autogenKeys|ValidationKey|DecryptionKey') }
+                    Class = Get-PayloadClass $text; MachineKeyTheft = [bool]($text -match 'MachineKey|autogenKeys|ValidationKey|DecryptionKey') }
             }
         }
     })
-    if ($compiled) { $strong.Add("$($compiled.Count) injected page(s) compiled by ASP.NET, first $(($compiled | Sort-Object WrittenUtc)[0].WrittenUtc) UTC") }
-    if ($compiled | Where-Object { $_.MachineKeyTheft }) { $strong.Add('A compiled payload reads the ASP.NET machineKey: rotate machine keys after patching (ViewState forgery survives the patch)') }
+    if ($compiled) { $strong.Add("$($compiled.Count) injected page(s) compiled by ASP.NET ($(Join-ClassCount $compiled)), first $(($compiled | Sort-Object WrittenUtc)[0].WrittenUtc) UTC") }
+    $ranAll = @($compiled) + @($ran)
+    if (($compiled | Where-Object { $_.MachineKeyTheft }) -or ($ranAll | Where-Object { $_.Class -eq 'KEY_THEFT' })) { $strong.Add('A payload read the ASP.NET machineKey: rotate machine keys after patching (ViewState forgery survives the patch). It starts no process, so process-based EDR does not see it') }
+    if ($ranAll | Where-Object { $_.Class -in 'COMMAND', 'LOADER' }) { $strong.Add('A payload that runs operating-system commands or loads further code was executed: assume everything the application pool identity can read (web.config secrets, machine keys) is exposed') }
+    if ($ranAll | Where-Object { $_.Class -eq 'FILE_WRITE' }) { $strong.Add('A payload that writes files was executed: look for web shells beyond the names this script knows') }
+    # Seen on every host we patched: the .NET update and restart empty the compile cache, taking this evidence with it.
+    if ($ran -and -not $compiled) { $gaps.Add('Exploit requests were answered HTTP 200 but no compile artefact remains: a .NET update, restart or antivirus quarantine removes them. Use a pre-patch snapshot or backup to see what ran') }
     $report.CompiledPayloads = @($compiled | Sort-Object WrittenUtc | Select-Object -First 20)
     $report.CompiledPayloadCount = $compiled.Count
 
@@ -442,6 +478,14 @@ if ($w3svc) {
     $drops = @($tempFiles | Where-Object { $_.Name -match $rxDropStrong } | ForEach-Object { "$($_.LastWriteTimeUtc.ToString('s')) $($_.FullName) ($($_.Length) bytes)" })
     $dropsReview = @($tempFiles | Where-Object { $_.Name -match $rxDropReview } | ForEach-Object { "$($_.LastWriteTimeUtc.ToString('s')) $($_.FullName) ($($_.Length) bytes)" })
     if ($drops) { $strong.Add("$($drops.Count) known attacker file name(s) in Temp: $(Limit-Text ($drops -join '; ') 300)") }
+    # %TEMP%\o and \e hold command output for one loader family; its wrapper appends NEMESIIS-END.
+    $cmdOut = @($tempFiles | Where-Object { $_.Name -in 'o', 'e' -and $_.Length -lt 1MB } | Where-Object { try { [IO.File]::ReadAllText($_.FullName) -match 'NEMESIIS-END|ARTEX-P\d' } catch { $false } } | ForEach-Object { $_.FullName })
+    if ($cmdOut) { $strong.Add("Attacker command output file(s) in Temp: $($cmdOut -join '; ')") }
+    $stagerDirs = @(if ($tempPaths) { Get-ChildItem -LiteralPath $tempPaths -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^W\d{6,12}$' -and $_.CreationTimeUtc -ge $sinceUtc } })
+    foreach ($d in $stagerDirs) {
+        if (Test-Path -LiteralPath (Join-Path $d.FullName 'zoom.exe')) { $strong.Add("Stager payload present: $($d.FullName)\zoom.exe") }
+        else { $review.Add("Stager working folder (W<digits>, created by a PowerShell stager we saw fail to download its payload): $($d.FullName)") }
+    }
     if ($dropsReview) { $review.Add("$($dropsReview.Count) possible command-output file(s) in Temp: $(Limit-Text ($dropsReview -join '; ') 300)") }
     $report.DroppedFiles = @($drops) + @($dropsReview)
     $report.OtherNewTempExecutables = @($tempFiles | Where-Object { $_.Extension -match '^\.(exe|dll|ps1|bat|cmd|vbs|js|hta)$' -and $_.Name -notmatch $rxDropStrong } | Select-Object -First 15 | ForEach-Object { "$($_.LastWriteTimeUtc.ToString('s')) $($_.FullName)" })
@@ -460,7 +504,8 @@ if ($w3svc) {
     }
     if ($probe) { $strong.Add("zz_probe.txt (attacker write test) in web root: $($probe[0])") }
     if ($keyedShells) { $strong.Add("$($keyedShells.Count) keyed web shell file name(s) (_vti_<hex>.aspx) in web root; these survive patching: $(Limit-Text ($keyedShells -join '; ') 300)") }
-    if ($webNew) { $review.Add("$($webNew.Count) web script(s) created or changed since the start date (web shell check)") }
+    $rdWebNew = @($webNewFiles | Where-Object { $_.FullName -like "$env:WINDIR\Web\RDWeb\*" }).Count
+    if ($webNew) { $review.Add("$($webNew.Count) web script(s) created or changed since the start date (web shell check)$(if ($rdWebNew) { ". $rdWebNew are RD Web Access pages, which the December cumulative update rewrites: compare with the WinSxS copy before treating them as web shells" })") }
     if ($cfgChanged) { $review.Add("$($cfgChanged.Count) web.config file(s) changed since the start date") }
     $report.WebRoots = $roots
     $report.NewWebScripts = @($webNew | Select-Object -First 25)
@@ -469,16 +514,24 @@ if ($w3svc) {
 
     # ------------------------------------------------------------ 4b. persistence that survives the patch (Huntress, 10 Dec) + known payload hashes
     $profiles = "$env:SystemDrive\Users\*", "$env:WINDIR\ServiceProfiles\*", "$env:WINDIR\System32\config\systemprofile", "$env:WINDIR\SysWOW64\config\systemprofile"
-    $stagePaths = @($profiles | ForEach-Object { "$_\AppData\Local\Temp\EdgeComponentStaging" }) + "$env:WINDIR\Temp\EdgeComponentStaging", "$env:ProgramData\netsvc"
+    $stagePaths = @($profiles | ForEach-Object { "$_\AppData\Local\Temp\EdgeComponentStaging" }) + "$env:WINDIR\Temp\EdgeComponentStaging", "$env:ProgramData\netsvc", "$env:ProgramData\winsvc.exe"
     $startPaths = @($profiles | ForEach-Object { "$_\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*" }) + "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*"
     $persist  = @(Get-Item -Path $stagePaths -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-    $persist += @(Get-Item -Path $startPaths -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(MicrosoftEdgeUpdate|[0-9a-f]{8}_svc)\.cmd$' } | ForEach-Object { $_.FullName })
+    $persist += @(Get-Item -Path $startPaths -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(MicrosoftEdgeUpdate\.cmd|[0-9a-f]{8}_svc\.cmd|WinComponent\.lnk)$' } | ForEach-Object { $_.FullName })
     # The real Edge updater tasks are MicrosoftEdgeUpdateTaskMachineCore / ...MachineUA; the backdoor uses a 4-hex suffix.
-    $persist += @(Get-ChildItem -LiteralPath "$env:WINDIR\System32\Tasks" -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^MicrosoftEdgeUpdateTask[0-9a-f]{4}$' } | ForEach-Object { "scheduled task $($_.Name)" })
+    # WinComponent / WinUpdate / WinWatchdog (+ Run value and Startup shortcut WinComponent) are what the stager on one
+    # of our servers tried to create; Defender blocked it there.
+    $taskRoot = "$env:WINDIR\System32\Tasks"
+    $persist += @(Get-ChildItem -LiteralPath $taskRoot -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '^MicrosoftEdgeUpdateTask[0-9a-f]{4}$' -or ($_.DirectoryName -eq $taskRoot -and $_.Name -match '^(WinComponent|WinUpdate|WinWatchdog)$') } | ForEach-Object { "scheduled task $($_.Name)" })
+    $runKeys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run') +
+        @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | ForEach-Object { "Registry::$($_.Name)\Software\Microsoft\Windows\CurrentVersion\Run" })
+    foreach ($k in $runKeys) { $v = (Get-ItemProperty -Path $k -Name WinComponent -ErrorAction SilentlyContinue).WinComponent; if ($v) { $persist += "Run value WinComponent -> $v" } }
     if ($persist) { $strong.Add("$($persist.Count) known attacker persistence or staging item(s): $(Limit-Text ($persist -join '; ') 300)") }
     $ifeo = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue | ForEach-Object {
             $dbg = $_.GetValue('Debugger'); if ($dbg) { "$($_.PSChildName) -> $(Limit-Text "$dbg" 120)" } } | Sort-Object -Unique)
-    if ($ifeo) { $review.Add("Image File Execution Options Debugger value(s), a backdoor seen after exploitation: $(Limit-Text ($ifeo -join '; ') 300)") }
+    # Not specific to this exploit: the ones EDR raised on one of our servers during this incident dated from 2023.
+    if ($ifeo) { $review.Add("Image File Execution Options Debugger value(s): a backdoor technique that may predate this incident, so date it before attributing it: $(Limit-Text ($ifeo -join '; ') 300)") }
     $report.Persistence = @($persist)
     $report.IfeoDebuggers = @($ifeo)
 
@@ -546,15 +599,26 @@ if ($w3svc) {
     $report.C2Connections = @($conns) + @($dns)
 
     # ------------------------------------------------------------ 7. context only (does not change the verdict)
-    $report.DefenderDetections = @(try { Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $sinceUtc.ToLocalTime() } | Select-Object -First 10 | ForEach-Object { "$($_.InitialDetectionTime.ToUniversalTime().ToString('s')) $(($_.Resources | Select-Object -First 1))" } } catch { })
-    if ($report.DefenderDetections) { $review.Add("$($report.DefenderDetections.Count) Microsoft Defender detection(s) since the start date") }
+    $mp = @(try { Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $sinceUtc.ToLocalTime() } } catch { })
+    $report.DefenderDetections = @($mp | Select-Object -First 10 | ForEach-Object { "$($_.InitialDetectionTime.ToUniversalTime().ToString('s')) $(($_.Resources | Select-Object -First 1))" })
+    # Defender quarantined a compiled exploit page on one of our servers a day after the attack, and blocked a stager's
+    # schtasks call on another. Either way the artefact is gone from disk, so the detection is the evidence.
+    $mpExploit = @($mp | Where-Object { "$($_.Resources)" -match 'Temporary ASP\.NET Files|\\inetpub\\|winsvc\.exe|WinWatchdog|WinComponent|EdgeComponentStaging' })
+    if ($mpExploit) { $strong.Add("$($mpExploit.Count) Microsoft Defender detection(s) on exploit artefacts (the file may be quarantined, so other checks will not see it): $(Limit-Text (($mpExploit | ForEach-Object { $_.Resources | Select-Object -First 1 }) -join '; ') 300)") }
+    elseif ($mp) { $review.Add("$($mp.Count) Microsoft Defender detection(s) since the start date") }
+    # PowerShell under an application pool identity (SID S-1-5-82-...). Process auditing was off on most servers we
+    # examined; the PowerShell log was what showed the stager on the one that ran it.
+    $psApp = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-PowerShell/Operational'; Id = 4100, 4103, 4104; StartTime = $sinceUtc.ToLocalTime() } -MaxEvents 20000 -ErrorAction SilentlyContinue |
+        Where-Object { $_.UserId -and $_.UserId.Value -like 'S-1-5-82-*' } | Sort-Object TimeCreated)
+    if ($psApp) { $review.Add("PowerShell ran as an IIS application pool identity ($($psApp.Count) event(s), first $($psApp[0].TimeCreated.ToUniversalTime().ToString('s')) UTC): expected only if the web application itself hosts PowerShell") }
+    $report.PowerShellAsAppPool = $psApp.Count
     $report.NewServices = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = $sinceUtc.ToLocalTime() } -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { "$($_.TimeCreated.ToUniversalTime().ToString('s')) $($_.Properties[0].Value) -> $(Limit-Text "$($_.Properties[1].Value)" 160)" })
     $report.NewLocalUsers = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4720; StartTime = $sinceUtc.ToLocalTime() } -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { "$($_.TimeCreated.ToUniversalTime().ToString('s')) $($_.Properties[0].Value) created by $($_.Properties[4].Value)" })
 
     $report.CompromiseVerdict = if ($strong.Count) { 'INDICATORS_FOUND' }
-        elseif ($reached.Count) { 'ATTEMPTS_REACHED_ASPNET' }
+        elseif ($reached.Count -or $ev1309.Count) { 'ATTEMPTS_REACHED_ASPNET' }
         elseif ($scan.High) { 'ATTEMPTS_ONLY' }
-        elseif ($review.Count) { 'REVIEW' }
+        elseif ($review.Count -or -not $classifierOk) { 'REVIEW' }
         else { 'NO_EVIDENCE_FOUND' }
 } else {
     $report.CompromiseVerdict = 'NO_EVIDENCE_FOUND'
