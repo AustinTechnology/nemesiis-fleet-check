@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  NemesIIS (CVE-2026-142748) patch status + compromise triage for one Windows host. Read-only.
+  NemesIIS (CVE-2026-142748) patch status + compromise triage for one Windows host, plus
+  OS-level patch state for CVE-2026-145705 and CVE-2026-105519. Read-only.
 
 .DESCRIPTION
   Built for RMM use (NinjaOne etc): run as SYSTEM, Windows PowerShell 4.0+, no modules, no network access.
@@ -8,17 +9,21 @@
 
   PATCH      every System.Web.dll (Framework folders + GAC) compared with the fixed build for this OS build.
              Fixed-build table and logic from OffSeq nemesiis-check (MIT), commit bffb494.
+             Also compares the OS build and installed hotpatch KBs with the Microsoft Security Update Guide
+             fixed builds for CVE-2026-145705 (HTTP.sys) and CVE-2026-105519 (IIS path equivalence).
+             That part is build/KB evidence only: no indicators have been published for those two CVEs.
   COMPROMISE IIS W3C + HTTP.sys HTTPERR logs, Temporary ASP.NET Files compile artefacts, known dropped files,
              new web scripts, w3wp.exe child processes (Security 4688 / Sysmon 1), live processes and
              connections to published C2 addresses. Indicators: Huntress, Field Effect, Searchlight Cyber
-             (as published to 10 Dec 2026) plus indicators from Austin Technology incident response.
+             (as published to 11 Dec 2026), the Huntress threat-intel CSV and Cisco Talos, plus indicators from Austin Technology incident response.
 
   PatchVerdict       PATCHED | PATCHED_REBOOT_PENDING | VULNERABLE | NO_FIX_LISTED | UNKNOWN | NOT_APPLICABLE_NO_IIS
+  OsCveVerdict       PATCHED | PATCHED_HOTPATCH | PATCHED_REBOOT_PENDING | VULNERABLE | REVIEW | UNKNOWN
   CompromiseVerdict  INDICATORS_FOUND | ATTEMPTS_REACHED_ASPNET | ATTEMPTS_ONLY | REVIEW | NO_EVIDENCE_FOUND
 
   Exit code  0 patched and nothing found (or no IIS)
              1 INDICATORS_FOUND  -> do not reboot, isolate, preserve evidence
-             2 not patched (VULNERABLE / NO_FIX_LISTED / PATCHED_REBOOT_PENDING / UNKNOWN)
+             2 not patched: .NET patch state, or an OS-level December IIS/HTTP.sys CVE
              3 patched, but exploit attempts or review items found
 
   NO_EVIDENCE_FOUND is not a clean bill of health: payloads can run purely in memory, logs may be missing
@@ -74,6 +79,125 @@ function Get-FixedBuild([version]$v, [int]$osBuild) {
     $i = if ($v.Major -eq 2) { 0 } elseif ($v.Major -eq 4 -and $v.Minor -in 6, 7) { 1 } elseif ($v.Major -eq 4 -and $v.Minor -eq 8) {
         if ($v.Build -lt 9000) { 2 } elseif ($v.Build -lt 10000 -or $osBuild -eq 26300) { 3 } }
     if ($row -and $null -ne $i -and $row[$i]) { $row[$i] } else { $null }
+}
+
+function Get-OsCveRow([int]$osBuild, [bool]$isServer) {
+    # Microsoft Security Update Guide fixed builds, retrieved 2026-12-11. A $null CVE
+    # block means the advisory does not list this OS build (not cleared, not "unaffected").
+    $rows = @{
+        14393 = @{ Name = 'Windows Server 2016 / Windows 10 1607'; C145705 = $null
+                   C105519 = @{ Fixed = '10.0.14393.9784'; Kb = 'KB5143581'; HotFixed = $null; HotKb = $null } }
+        17763 = @{ Name = 'Windows Server 2019 / Windows 10 1809'
+                   C145705 = @{ Fixed = '10.0.17763.9623'; Kb = 'KB5134640'; HotFixed = $null; HotKb = $null }
+                   C105519 = @{ Fixed = '10.0.17763.9625'; Kb = 'KB5143582'; HotFixed = $null; HotKb = $null } }
+        19044 = @{ Name = 'Windows 10 21H2'
+                   C145705 = @{ Fixed = '10.0.19044.7940'; Kb = 'KB5134642'; HotFixed = $null; HotKb = $null }
+                   C105519 = @{ Fixed = '10.0.19044.7943'; Kb = 'KB5143583'; HotFixed = $null; HotKb = $null } }
+        19045 = @{ Name = 'Windows 10 22H2'
+                   C145705 = @{ Fixed = '10.0.19045.7940'; Kb = 'KB5134642'; HotFixed = $null; HotKb = $null }
+                   C105519 = @{ Fixed = '10.0.19045.7943'; Kb = 'KB5143583'; HotFixed = $null; HotKb = $null } }
+        20348 = @{ Name = 'Windows Server 2022'
+                   C145705 = @{ Fixed = '10.0.20348.6016'; Kb = 'KB5133464'; HotFixed = $null; HotKb = $null }
+                   C105519 = @{ Fixed = '10.0.20348.6019'; Kb = 'KB5143584'; HotFixed = $null; HotKb = $null } }
+        26100 = if ($isServer) { @{ Name = 'Windows Server 2025'
+                   C145705 = @{ Fixed = '10.0.26100.34029'; Kb = 'KB5134635'; HotFixed = '10.0.26100.33917'; HotKb = 'KB5134633', 'KB5143588' }
+                   C105519 = @{ Fixed = '10.0.26100.34034'; Kb = 'KB5143580'; HotFixed = '10.0.26100.33922'; HotKb = 'KB5143588' } }
+                 } else { @{ Name = 'Windows 11 24H2'
+                   C145705 = @{ Fixed = '10.0.26100.10248'; Kb = 'KB5135566'; HotFixed = '10.0.26100.10185'; HotKb = 'KB5135659', 'KB5143587' }
+                   C105519 = @{ Fixed = '10.0.26100.10251'; Kb = 'KB5143579'; HotFixed = '10.0.26100.10187'; HotKb = 'KB5143587' } } }
+        26200 = @{ Name = 'Windows 11 25H2'
+                   C145705 = @{ Fixed = '10.0.26200.10248'; Kb = 'KB5135566'; HotFixed = '10.0.26200.10185'; HotKb = 'KB5135659', 'KB5143587' }
+                   C105519 = @{ Fixed = '10.0.26200.10251'; Kb = 'KB5143579'; HotFixed = '10.0.26200.10187'; HotKb = 'KB5143587' } }
+        26300 = @{ Name = 'Windows 11 26H2'
+                   C145705 = @{ Fixed = '10.0.26300.10248'; Kb = 'KB5135566'; HotFixed = '10.0.26300.10185'; HotKb = 'KB5135659', 'KB5143587' }
+                   C105519 = @{ Fixed = '10.0.26300.10251'; Kb = 'KB5143579'; HotFixed = '10.0.26300.10187'; HotKb = 'KB5143587' } }
+        28000 = @{ Name = 'Windows 11 26H1'
+                   C145705 = @{ Fixed = '10.0.28000.3779'; Kb = 'KB5135564'; HotFixed = $null; HotKb = $null }
+                   C105519 = @{ Fixed = '10.0.28000.3782'; Kb = 'KB5143578'; HotFixed = $null; HotKb = $null } }
+    }
+    if ($rows.ContainsKey($osBuild)) { $rows[$osBuild] } else { $null }
+}
+
+function Get-OsCveStatus($cveBlock, [version]$osVersion, [string[]]$installedKb, [bool]$rebootPending, [string]$cve) {
+    $out = [ordered]@{ Cve = $cve; Status = 'UNKNOWN'; FixedBuild = $null; Kb = $null; Detail = $null }
+    if (-not $cveBlock) {
+        $out.Status = 'NOT_LISTED_IN_ADVISORY'
+        $out.Detail = 'The vendor advisory has no fixed build for this OS build; treat as not cleared.'
+        return [pscustomobject]$out
+    }
+    $out.FixedBuild = $cveBlock.Fixed
+    $out.Kb = $cveBlock.Kb
+    $fixed = [version]$cveBlock.Fixed
+    if ($osVersion -ge $fixed) {
+        if ($rebootPending) {
+            $out.Status = 'PATCHED_REBOOT_PENDING'
+            $out.Detail = "Build $osVersion is at or above $($cveBlock.Fixed) ($($cveBlock.Kb)) but a restart is pending."
+        } else {
+            $out.Status = 'PATCHED'
+            $out.Detail = "Build $osVersion is at or above $($cveBlock.Fixed) ($($cveBlock.Kb))."
+        }
+        return [pscustomobject]$out
+    }
+    # HotKb may list a later cumulative hotpatch as well: a host that went straight to it never lists the earlier KB.
+    $hotKb = @($cveBlock.HotKb | Where-Object { $_ -and $installedKb -contains $_ })
+    if ($cveBlock.HotFixed -and $hotKb -and $osVersion -ge [version]$cveBlock.HotFixed) {
+        $out.Status = 'PATCHED_HOTPATCH'
+        $out.Detail = "Hotpatch $($hotKb -join ', ') installed; build $osVersion is at or above $($cveBlock.HotFixed)."
+        return [pscustomobject]$out
+    }
+    $out.Status = 'VULNERABLE'
+    $out.Detail = "Build $osVersion is below vendor fixed build $($cveBlock.Fixed) ($($cveBlock.Kb))."
+    [pscustomobject]$out
+}
+
+# Published payload hashes (Huntress threat-intel CSV and Cisco Talos, as of 11 Dec 2026). Matches file content,
+# not its name. Bounded so a busy Temp folder cannot stall an RMM run; samples are never fetched.
+function Find-KnownPayload($files, $known, $gaps) {
+    $remaining = 256MB; $checked = 0; $skipped = 0
+    foreach ($file in @($files | Sort-Object LastWriteTimeUtc -Descending)) {
+        if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 32MB -or $file.Length -gt $remaining -or $checked -ge 256) { $skipped++; continue }
+        $remaining -= $file.Length; $checked++
+        try {
+            $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+            if (-not $digest) { $skipped++ }
+            elseif ($known -contains $digest) { [pscustomobject]@{ Path = $file.FullName; SHA256 = $digest } }
+        } catch { $skipped++ }
+    }
+    if ($skipped) { $gaps.Add("Payload SHA256 check skipped $skipped recent file(s): scan limits, reparse point, or read failure") }
+}
+$knownHashes = @(
+    '0d3f761873a729132988c52770e8aa379724e582bf37fc917c07e05bed1a7fa3'
+    '1a7e72ba208a6bf250530ff5b7796fda7aa23fb7db9ddcde0f894675b48529c0'
+    '1e2d3265e4b6eb47f79a5b0aa7c81e809aece78f302b328054dce44be4e11e96'
+    '252e15d1ecbe64f51a634a0ce8903021c7c46ac0cae695f6dd86f298da064541'
+    '29034afdc04c9ba19b0c14c4f62ac3adecebd161366f4dcb511f170b47bc4faa'
+    '2d21e9a8eb5c3ce00c1e24486c2553aedc05797c79b63dd7be259a5f1aa063ef'
+    '30f1d6969e87afd2412be26dcd1bf2327345a76f718c40bddd5691f6123d28a2'
+    '3759c83512fb5e5012177285393a5ddcc3b221ca426373da997d5dd7dc029adb'
+    '5ca0e85ccae777ee3e0ffcf3588bc7fe03229753f4e9e49331426ef7a28c1257'
+    '74e4899e69fefb32e1655dc637601fbd5b9902cc8e302d437e872017d8ddff09'
+    '7ae476e5512cfc5a1b8e43047ffd4e9d04b0e5d4ba80db5e1c0f3c99f655ebfe'
+    '8f88e784da8eb0a402c5f4ff9acd384803ed9b6de124f859ffb34863d486c1e4'
+    '904f2ba6d5a4d7d1987170f87d21b6d8c2cb32dc17bb2a3576e168ea2fd6dbb9'
+    '90a17fd47fe1042cd86ae32fba8d9a5ccdef6162578d9c384fe534112700fb64'
+    '92e0ef107b8f1091b57d552075417d246cb2ece5abef48c85da58d63c4bb7bbd'
+    '99d8cac47b4375cc521d625fdbb3ef80dd735fb0b698c79b5d43dac1fb974820'
+    '9a8e9d587b570d4074f1c8317b163aa8d0c566efd88f294d9d85bc7776352a28'
+    '9b37d451a5ff56a337a5398713326e98b07f70c672e3a1fd642dfc68a016d97b'
+    'a07b4c8cb8c9703ea2a93e02f8e37c18b2c1ded8a01c35061abc8aafd6749636'
+    'a50d9954c0a50e5804065a8165b18571048160200249766bfa2f75d03c8cb6d0'
+    'b67e9477a0abebe0d9eafdb295c6f085dd8f003f368c138e5529f9e3e728ec6a'
+    'dffb8d9dabf39a4c7acde03b7874cd697293aaa0526be7363fe3c68e1e72b764'
+    'f004643fe2538eae4051661e0a567498d46c81c934bf0e0a8ea2ed454e39cc41'
+)
+
+function Get-OsCveVerdict($statuses) {
+    $s = @($statuses)
+    if ($s -contains 'VULNERABLE') { return 'VULNERABLE' }
+    if ($s -contains 'UNKNOWN') { return 'UNKNOWN' }
+    if ($s -contains 'PATCHED_REBOOT_PENDING') { return 'PATCHED_REBOOT_PENDING' }
+    if ($s -contains 'NOT_LISTED_IN_ADVISORY') { return 'REVIEW' }
+    'PATCHED'
 }
 
 $rxOpt  = [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
@@ -189,6 +313,32 @@ $reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component 
           (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
 $boot   = if ($osCim) { $osCim.LastBootUpTime.ToUniversalTime().ToString('s') + 'Z' } else { $null }
 
+# ---------------------------------------------------------------- OS-level December CVEs (build/KB evidence only)
+$isServer = "$($nt.ProductName)" -match 'Server' -or "$($nt.InstallationType)" -match 'Server'
+$osRow = Get-OsCveRow $build $isServer
+$ubrNum = 0; $ubrKnown = [int]::TryParse("$($nt.UBR)", [ref]$ubrNum)
+$osVer = [version]"10.0.$build.$ubrNum"
+$osKbs = @(try { Get-HotFix -ErrorAction Stop | ForEach-Object { $_.HotFixID } } catch { $gaps.Add("Get-HotFix failed ($($_.Exception.Message)): hotpatch KBs may not be recognised") })
+if ($build -le 0 -or -not $ubrKnown -or ($build -eq 26100 -and -not $nt.ProductName -and -not $nt.InstallationType)) {
+    $osCves = @('CVE-2026-145705', 'CVE-2026-105519' | ForEach-Object {
+        [pscustomobject]@{ Cve = $_; Status = 'UNKNOWN'; FixedBuild = $null; Kb = $null; Detail = 'OS build, revision, or required product identity could not be read.' } })
+} elseif ($osRow) {
+    $osCves = @(Get-OsCveStatus $osRow.C145705 $osVer $osKbs $reboot 'CVE-2026-145705')
+    $osCves += Get-OsCveStatus $osRow.C105519 $osVer $osKbs $reboot 'CVE-2026-105519'
+} else {
+    $osCves = @(Get-OsCveStatus $null $osVer $osKbs $reboot 'CVE-2026-145705')
+    $osCves += Get-OsCveStatus $null $osVer $osKbs $reboot 'CVE-2026-105519'
+}
+if (-not $w3svc) {
+    foreach ($c in $osCves) {
+        if ($c.Cve -eq 'CVE-2026-105519' -and $c.Status -notin 'PATCHED', 'PATCHED_HOTPATCH') {
+            $c.Status = 'NOT_APPLICABLE_NO_IIS'
+            $c.Detail = 'IIS is not installed, so CVE-2026-105519 has no attack surface here; the OS update is still recommended.'
+        }
+    }
+}
+$osCveVerdict = Get-OsCveVerdict @($osCves | ForEach-Object { $_.Status })
+
 $patchVerdict = if (-not $w3svc) { 'NOT_APPLICABLE_NO_IIS' }
     elseif (-not $build -or -not $dlls) { 'UNKNOWN' }
     elseif ($dlls.Status -contains 'VULNERABLE') { 'VULNERABLE' }
@@ -203,6 +353,9 @@ $report = [ordered]@{
     LastBootUtc = $boot
     SinceUtc = $sinceUtc.ToString('s') + 'Z'
     PatchVerdict = $patchVerdict
+    OsCveVerdict = $osCveVerdict
+    OsCves = @($osCves)
+    VendorTableDate = '2026-12-11'
     CompromiseVerdict = $null
     W3SVC = if (-not $w3svc) { $null } elseif ($svc) { "$($svc.Status)" } else { 'UNREADABLE' }
     AspNetComponents = $aspnet -join ','
@@ -281,7 +434,7 @@ if ($w3svc) {
 
     # ------------------------------------------------------------ 3. dropped files
     $tempPaths = "$env:WINDIR\Temp", "$env:WINDIR\ServiceProfiles\NetworkService\AppData\Local\Temp", "$env:WINDIR\ServiceProfiles\LocalService\AppData\Local\Temp"
-    $rxDropStrong = '^(o_\w{6}\.txt|nmx_.*\.txt|gp\.exe|svchost\.exe|nm-helper\.exe|nw\.exe|iis2\.exe|finalnimagent\.exe|winsvc\.exe|v8agent\.exe|avkiller.*|zz_probe\.txt|xmrig.*|GodPotato.*)$'
+    $rxDropStrong = '^(o_\w{6}\.txt|nmx_.*\.txt|gp\.exe|svchost\.exe|nm-helper\.exe|nw\.exe|iis2\.exe|finalnimagent\.exe|winsvc\.exe|v8agent\.exe|avkiller.*|zz_probe\.txt|xmrig.*|GodPotato.*|PrintSpoofer.*|netsvc\.exe|netsrv\.exe|m15\.dll|agent-windows.*|Windows_Time_update\.exe|winhost\.exe|m63\.exe|app_windows_amd64\.exe)$'
     $rxDropReview = '^(KB\d+\.tmp|o|e|install\.ps1)$'
     $tempPaths = @($tempPaths | Where-Object { Test-Path -LiteralPath $_ })
     $tempFiles = @(if ($tempPaths) { Get-ChildItem -LiteralPath $tempPaths -File -Force -ErrorAction SilentlyContinue } ) | Where-Object { $_.LastWriteTimeUtc -ge $sinceUtc -or $_.CreationTimeUtc -ge $sinceUtc }
@@ -294,20 +447,44 @@ if ($w3svc) {
     $report.OtherNewTempExecutables = @($tempFiles | Where-Object { $_.Extension -match '^\.(exe|dll|ps1|bat|cmd|vbs|js|hta)$' -and $_.Name -notmatch $rxDropStrong } | Select-Object -First 15 | ForEach-Object { "$($_.LastWriteTimeUtc.ToString('s')) $($_.FullName)" })
 
     # ------------------------------------------------------------ 4. web roots
-    $webNew = @(); $probe = @(); $cfgChanged = @()
+    $webNew = @(); $webNewFiles = @(); $probe = @(); $cfgChanged = @(); $keyedShells = @()
     foreach ($r in $roots) {
-        Get-ChildItem -LiteralPath $r -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -ge $sinceUtc -or $_.CreationTimeUtc -ge $sinceUtc } | ForEach-Object {
+        Get-ChildItem -LiteralPath $r -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            # Keyed web shells (_vti_<6 hex>.aspx, Huntress 10 Dec) are matched at any date: shells in this campaign were timestomped.
+            if ($_.Name -match '^_vti_[0-9a-f]{6}\.aspx$') { $keyedShells += $_.FullName }
+            if ($_.LastWriteTimeUtc -lt $sinceUtc -and $_.CreationTimeUtc -lt $sinceUtc) { return }
             if ($_.Name -eq 'zz_probe.txt') { $probe += $_.FullName }
-            elseif ($_.Extension -match '^\.(aspx|ashx|asmx|asp|cshtml|vbhtml|svc|soap|ascx|master)$') { $webNew += "$($_.LastWriteTimeUtc.ToString('s')) created $($_.CreationTimeUtc.ToString('s')) $($_.FullName)" }
+            elseif ($_.Extension -match '^\.(aspx|ashx|asmx|asp|cshtml|vbhtml|svc|soap|ascx|master)$') { $webNewFiles += $_; $webNew += "$($_.LastWriteTimeUtc.ToString('s')) created $($_.CreationTimeUtc.ToString('s')) $($_.FullName)" }
             elseif ($_.Name -eq 'web.config') { $cfgChanged += "$($_.LastWriteTimeUtc.ToString('s')) $($_.FullName)" }
         }
     }
     if ($probe) { $strong.Add("zz_probe.txt (attacker write test) in web root: $($probe[0])") }
+    if ($keyedShells) { $strong.Add("$($keyedShells.Count) keyed web shell file name(s) (_vti_<hex>.aspx) in web root; these survive patching: $(Limit-Text ($keyedShells -join '; ') 300)") }
     if ($webNew) { $review.Add("$($webNew.Count) web script(s) created or changed since the start date (web shell check)") }
     if ($cfgChanged) { $review.Add("$($cfgChanged.Count) web.config file(s) changed since the start date") }
     $report.WebRoots = $roots
     $report.NewWebScripts = @($webNew | Select-Object -First 25)
     $report.ChangedWebConfigs = @($cfgChanged | Select-Object -First 10)
+    $report.KeyedWebShells = @($keyedShells | Select-Object -First 25)
+
+    # ------------------------------------------------------------ 4b. persistence that survives the patch (Huntress, 10 Dec) + known payload hashes
+    $profiles = "$env:SystemDrive\Users\*", "$env:WINDIR\ServiceProfiles\*", "$env:WINDIR\System32\config\systemprofile", "$env:WINDIR\SysWOW64\config\systemprofile"
+    $stagePaths = @($profiles | ForEach-Object { "$_\AppData\Local\Temp\EdgeComponentStaging" }) + "$env:WINDIR\Temp\EdgeComponentStaging", "$env:ProgramData\netsvc"
+    $startPaths = @($profiles | ForEach-Object { "$_\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*" }) + "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*"
+    $persist  = @(Get-Item -Path $stagePaths -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $persist += @(Get-Item -Path $startPaths -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(MicrosoftEdgeUpdate|[0-9a-f]{8}_svc)\.cmd$' } | ForEach-Object { $_.FullName })
+    # The real Edge updater tasks are MicrosoftEdgeUpdateTaskMachineCore / ...MachineUA; the backdoor uses a 4-hex suffix.
+    $persist += @(Get-ChildItem -LiteralPath "$env:WINDIR\System32\Tasks" -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^MicrosoftEdgeUpdateTask[0-9a-f]{4}$' } | ForEach-Object { "scheduled task $($_.Name)" })
+    if ($persist) { $strong.Add("$($persist.Count) known attacker persistence or staging item(s): $(Limit-Text ($persist -join '; ') 300)") }
+    $ifeo = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue | ForEach-Object {
+            $dbg = $_.GetValue('Debugger'); if ($dbg) { "$($_.PSChildName) -> $(Limit-Text "$dbg" 120)" } } | Sort-Object -Unique)
+    if ($ifeo) { $review.Add("Image File Execution Options Debugger value(s), a backdoor seen after exploitation: $(Limit-Text ($ifeo -join '; ') 300)") }
+    $report.Persistence = @($persist)
+    $report.IfeoDebuggers = @($ifeo)
+
+    $hashFiles = @($tempFiles) + @($webNewFiles) + @(Get-ChildItem -LiteralPath "$env:ProgramData\netsvc" -File -Force -ErrorAction SilentlyContinue)
+    $report.KnownPayloadMatches = @(Find-KnownPayload $hashFiles $knownHashes $gaps)
+    foreach ($hit in $report.KnownPayloadMatches) { $strong.Add("Published campaign payload (SHA256 $($hit.SHA256)): $($hit.Path)") }
 
     # ------------------------------------------------------------ 5. w3wp.exe child processes (4688 / Sysmon 1)
     $rxChild = '\\(cmd|powershell|pwsh|whoami|hostname|ipconfig|tasklist|netstat|net1?|systeminfo|nltest|certutil|curl|bitsadmin|findstr|reg|rundll32|regsvr32|mshta|cscript|wscript|route|quser|query|wmic|schtasks|sc|arp|nslookup|ping)\.exe$'
@@ -343,19 +520,25 @@ if ($w3svc) {
     $report.ProcessEventSources = $procSource
 
     # ------------------------------------------------------------ 6. live state
-    $iocIps = '149.104.111.71', '132.243.175.158', '129.226.91.205', '38.102.85.181', '45.39.198.18', '179.43.175.22'
-    $rxIocDns = '888317\.xyz|kaquanhao\.oss-cn-hongkong\.aliyuncs\.com|45-39-198-18\.sslip\.io|179\.43\.175\.22\.nip\.io|moneroocean'
+    $iocIps = '149.104.111.71', '132.243.175.158', '129.226.91.205', '38.102.85.181', '45.39.198.18', '179.43.175.22',
+        '104.243.43.115', '149.56.17.168', '134.255.225.217', '180.71.194.241', '38.242.137.130', '59.96.60.100'
+    $rxIocDns = '888317\.xyz|kaquanhao\.oss-cn-hongkong\.aliyuncs\.com|45-39-198-18\.sslip\.io|179\.43\.175\.22\.nip\.io|moneroocean|f1push-eino\.workers\.dev|pub-9156483da38d45109355f96a7ae12cc1\.r2\.dev|ai4education\.me'
     $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
     $w3wpIds = @($procs | Where-Object { $_.Name -eq 'w3wp.exe' } | ForEach-Object { $_.ProcessId })
     $badProcs = @($procs | Where-Object {
-            ($_.Name -match '^(gp|nm-helper|nw|iis2|finalnimagent|winsvc|v8agent|xmrig.*)\.exe$') -or
+            ($_.Name -match '^(gp|nm-helper|nw|iis2|finalnimagent|winsvc|v8agent|xmrig.*|netsvc|netsrv|winhost|m63|agent-windows.*|PrintSpoofer.*|GodPotato.*)\.exe$') -or
             ($_.Name -eq 'svchost.exe' -and $_.ExecutablePath -and $_.ExecutablePath -notmatch '\\(System32|SysWOW64)\\svchost\.exe$') -or
             ($w3wpIds -contains $_.ParentProcessId -and "\$($_.Name)" -match $rxChild)
         } | ForEach-Object { "$($_.Name) pid $($_.ProcessId) $(Limit-Text "$($_.CommandLine)" 200)" })
     if ($badProcs) { $strong.Add("Suspicious running process(es): $(Limit-Text ($badProcs -join '; ') 300)") }
     $tempProcs = @($procs | Where-Object { $_.ExecutablePath -like "$env:WINDIR\Temp\*" } | ForEach-Object { "$($_.Name) pid $($_.ProcessId) $($_.ExecutablePath)" })
     if ($tempProcs) { $review.Add("Process(es) running from Windows\Temp: $(Limit-Text ($tempProcs -join '; ') 300)") }
-    $conns = @(try { Get-NetTCPConnection -ErrorAction Stop | Where-Object { $iocIps -contains $_.RemoteAddress } | ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) pid $($_.OwningProcess)" } } catch { })
+    # Cisco Talos network indicators (10 Dec). An address match alone is a review lead, not proof of execution.
+    $talosIps = '106.54.13.23', '113.44.130.39', '114.66.36.40', '115.231.176.128', '120.199.9.131', '130.12.182.25', '130.94.109.54', '132.243.175.158', '149.104.83.63', '154.66.106.155', '162.35.108.23', '179.43.175.22', '182.255.88.100', '189.105.65.64', '198.200.58.21', '200.125.32.10', '200.125.32.102', '203.91.76.102', '39.109.109.18', '45.39.198.18', '45.86.68.64', '47.97.197.89', '58.87.96.44', '70.34.206.199', '91.92.43.233'
+    $tcp = @(try { Get-NetTCPConnection -ErrorAction Stop } catch { $gaps.Add('Live TCP connections unavailable') })
+    $report.TalosNetworkLeads = @($tcp | Where-Object { $talosIps -contains $_.RemoteAddress } | ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) pid $($_.OwningProcess)" })
+    if ($report.TalosNetworkLeads) { $review.Add("Talos campaign infrastructure connection(s): $($report.TalosNetworkLeads -join '; ')") }
+    $conns = @(try { $tcp | Where-Object { $iocIps -contains $_.RemoteAddress } | ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort) pid $($_.OwningProcess)" } } catch { })
     $dns   = @(try { Get-DnsClientCache -ErrorAction Stop | Where-Object { $_.Entry -match $rxIocDns } | ForEach-Object { $_.Entry } | Sort-Object -Unique } catch { })
     if ($conns) { $strong.Add("Live connection(s) to published C2 addresses: $($conns -join '; ')") }
     if ($dns) { $strong.Add("Published C2 name(s) in the DNS cache: $($dns -join '; ')") }
@@ -383,16 +566,23 @@ $report.CoverageGaps = @($gaps)
 # ---------------------------------------------------------------- output
 $exit = if ($report.CompromiseVerdict -eq 'INDICATORS_FOUND') { 1 }
     elseif ($patchVerdict -in 'VULNERABLE', 'NO_FIX_LISTED', 'PATCHED_REBOOT_PENDING', 'UNKNOWN') { 2 }
+    elseif ($osCveVerdict -in 'VULNERABLE', 'PATCHED_REBOOT_PENDING', 'UNKNOWN') { 2 }
     elseif ($report.CompromiseVerdict -ne 'NO_EVIDENCE_FOUND') { 3 }
     else { 0 }
-$oneLine = "NemesIIS $($report.Host): patch=$patchVerdict compromise=$($report.CompromiseVerdict) exploitRequests=$([int]$report.Requests.ExploitRequests) http200=$([int]$report.Requests.Answered200) compiled=$([int]$report.CompiledPayloadCount) gaps=$($gaps.Count) checked=$($report.TimestampUtc)"
+$os145705 = @($osCves | Where-Object { $_.Cve -eq 'CVE-2026-145705' })[0]
+$os105519 = @($osCves | Where-Object { $_.Cve -eq 'CVE-2026-105519' })[0]
+$oneLine = "NemesIIS $($report.Host): patch=$patchVerdict osCves=$osCveVerdict cve145705=$($os145705.Status) cve105519=$($os105519.Status) compromise=$($report.CompromiseVerdict) exploitRequests=$([int]$report.Requests.ExploitRequests) http200=$([int]$report.Requests.Answered200) compiled=$([int]$report.CompiledPayloadCount) gaps=$($gaps.Count) checked=$($report.TimestampUtc)"
 
 Write-Output "=== $oneLine"
 Write-Output "OS: $($report.OS) | last boot $boot | reboot pending: $reboot | ASP.NET components: $($report.AspNetComponents)"
 foreach ($d in ($dlls | Where-Object { $_.Status -ne 'PATCHED' })) { Write-Output "  [$($d.Status)] $($d.Version) (fixed in $($d.FixedIn)) $($d.Path)" }
+foreach ($c in $osCves) { Write-Output "  [OS-CVE] $($c.Cve) $($c.Status) - $($c.Detail)" }
 foreach ($s in $strong) { Write-Output "  [STRONG] $s" }
 foreach ($s in $review) { Write-Output "  [REVIEW] $s" }
 foreach ($s in $gaps)   { Write-Output "  [GAP]    $s" }
+if ($osCveVerdict -in 'VULNERABLE', 'PATCHED_REBOOT_PENDING') {
+    Write-Output '  ACTION: install the applicable December 2026 Windows update (the 10 December out-of-band cumulative covers both CVE-2026-145705 and CVE-2026-105519) and restart.'
+}
 if ($report.CompromiseVerdict -eq 'INDICATORS_FOUND') {
     Write-Output '  ACTION: treat as compromised. Do NOT reboot or clean up. Isolate, preserve logs + Temporary ASP.NET Files, then patch and rotate machine keys/secrets.'
 }
