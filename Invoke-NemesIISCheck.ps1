@@ -660,4 +660,5 @@ if (Get-Command Ninja-Property-Set -ErrorAction SilentlyContinue) {
     if ($CompromiseField) { Ninja-Property-Set $CompromiseField $report.CompromiseVerdict }
     if ($SummaryField)    { Ninja-Property-Set $SummaryField (Limit-Text $oneLine 190) }
 }
-exit $exit
+# Piped into Invoke-Expression there is no script file, and 'exit' would close the caller's window.
+if ($PSCommandPath) { exit $exit } else { $global:LASTEXITCODE = $exit }

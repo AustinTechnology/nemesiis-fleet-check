@@ -47,20 +47,17 @@ on the host unless you ask it to save its report with `-OutFile`.
 To run the latest version straight from GitHub, paste this into an elevated PowerShell window:
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $f = Join-Path $env:TEMP 'Invoke-NemesIISCheck.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/AustinTechnology/nemesiis-fleet-check/main/Invoke-NemesIISCheck.ps1', $f); powershell -NoProfile -ExecutionPolicy Bypass -File $f
+irm https://raw.githubusercontent.com/AustinTechnology/nemesiis-fleet-check/main/Invoke-NemesIISCheck.ps1 | iex
 ```
 
-From an elevated Command Prompt, or as an RMM command line:
+If that fails with "Could not create SSL/TLS secure channel" (common on Windows Server 2016 and
+older), run `[Net.ServicePointManager]::SecurityProtocol = 'Tls12'` first and try again.
 
-```bat
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; $f = Join-Path $env:TEMP 'Invoke-NemesIISCheck.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/AustinTechnology/nemesiis-fleet-check/main/Invoke-NemesIISCheck.ps1', $f); powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE"
-```
-
-It saves the script to `%TEMP%` and runs it from there, so the exit code and the parameters below
-work as normal (add them after `-File $f`). This runs whatever is on `main` at that moment: read
-the script first, or pin a commit by replacing `main` in the URL with a commit hash. The server
-needs outbound HTTPS to `raw.githubusercontent.com`; the script itself still makes no network
-connections. Do not paste the script text through a console or a JSON field instead: see
+This runs whatever is on `main` at that moment with the default settings: read the script first,
+or pin a commit by replacing `main` in the URL with a commit hash. The server needs outbound HTTPS
+to `raw.githubusercontent.com`; the script itself makes no network connections. To pass
+parameters, save a report or use the exit code from an RMM, download the file and run it as
+shown under Usage. Do not paste the script text through a console or a JSON field instead: see
 [Limits](#limits) on copies altered in transit.
 
 ## Usage
