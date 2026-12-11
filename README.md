@@ -1,5 +1,26 @@
 # NemesIIS fleet check
 
+## Quick run
+
+Paste this into an elevated PowerShell window on the server. It downloads the latest version from
+GitHub, runs it and prints the result. It is read-only.
+
+```powershell
+irm https://raw.githubusercontent.com/AustinTechnology/nemesiis-fleet-check/main/Invoke-NemesIISCheck.ps1 | iex
+```
+
+If that fails with "Could not create SSL/TLS secure channel" (common on Windows Server 2016 and
+older), run `[Net.ServicePointManager]::SecurityProtocol = 'Tls12'` first and try again.
+
+This runs whatever is on `main` at that moment with the default settings: read the script first,
+or pin a commit by replacing `main` in the URL with a commit hash. The server needs outbound HTTPS
+to `raw.githubusercontent.com`; the script itself makes no network connections. To pass
+parameters, save a report or use the exit code from an RMM, download the file and run it as
+shown under [Usage](#usage). Do not paste the script text through a console or a JSON field instead: see
+[Limits](#limits) on copies altered in transit.
+
+## What it is
+
 One PowerShell script that answers three questions about a Windows server during the
 December 2026 IIS disclosures
 ([CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748),
@@ -41,24 +62,6 @@ on the host unless you ask it to save its report with `-OutFile`.
 | Defender | Detections on exploit artefacts (compiled pages, web folders, stager names) are strong evidence, because the file itself may be quarantined. Other detections are review items. |
 | PowerShell log | PowerShell events recorded under an application pool identity (SID `S-1-5-82-...`). |
 | Context | New services and new local users since the start date. |
-
-## Quick run
-
-To run the latest version straight from GitHub, paste this into an elevated PowerShell window:
-
-```powershell
-irm https://raw.githubusercontent.com/AustinTechnology/nemesiis-fleet-check/main/Invoke-NemesIISCheck.ps1 | iex
-```
-
-If that fails with "Could not create SSL/TLS secure channel" (common on Windows Server 2016 and
-older), run `[Net.ServicePointManager]::SecurityProtocol = 'Tls12'` first and try again.
-
-This runs whatever is on `main` at that moment with the default settings: read the script first,
-or pin a commit by replacing `main` in the URL with a commit hash. The server needs outbound HTTPS
-to `raw.githubusercontent.com`; the script itself makes no network connections. To pass
-parameters, save a report or use the exit code from an RMM, download the file and run it as
-shown under Usage. Do not paste the script text through a console or a JSON field instead: see
-[Limits](#limits) on copies altered in transit.
 
 ## Usage
 
